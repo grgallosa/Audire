@@ -1805,21 +1805,21 @@ export function OperatorApp() {
           >
             {(
               [
-                ["live", "Live", "L"],
-                ["clearText", "Clear", "C"],
-                ["blackScreen", "Black", "B"],
-                ["holdLogo", "Hold", "H"],
+                ["live", "Live", "Show live verse (L)"],
+                ["clearText", "Clear", "Clear verse text (C)"],
+                ["blackScreen", "Black", "Black screen (B)"],
+                ["holdLogo", "Hold", "Hold / Logo screen (H)"],
               ] as const
-            ).map(([mode, label, keyHint]) => (
+            ).map(([mode, label, tooltip]) => (
               <button
                 key={mode}
                 type="button"
                 className={`state-btn ${currentMode === mode ? "state-btn--active" : ""}`}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => void handleMode(mode)}
+                title={tooltip}
               >
                 <span>{label}</span>
-                <kbd>{keyHint}</kbd>
               </button>
             ))}
             <button
@@ -1831,7 +1831,6 @@ export function OperatorApp() {
               title="Restore previous live slide (U)"
             >
               <span>Undo</span>
-              <kbd>U</kbd>
             </button>
           </div>
         </aside>

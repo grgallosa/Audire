@@ -4,6 +4,8 @@ A low-latency desktop Bible projection app built with **Tauri v2 (Rust + React/T
 
 Audire pairs fast keyboard-first scripture lookup with a decoupled dual-monitor stage output and optional offline voice-to-verse detection.
 
+![Audire Operator Cockpit](docs/audire-ui.png)
+
 ## Features
 
 - **Offline SQLite FTS5 Bible Lookup:**
