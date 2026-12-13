@@ -1,0 +1,27 @@
+name: Voice Alias / Mishearing Report
+description: Report a spoken Bible reference that was misheard or missed by the voice matcher
+title: "[Voice Alias]: "
+labels: ["voice", "alias"]
+body:
+  - type: input
+    id: spoken
+    attributes:
+      label: Expected Bible Reference
+      placeholder: "Habakkuk 2:2"
+    validations:
+      required: true
+  - type: input
+    id: transcript
+    attributes:
+      label: Raw ASR Transcript
+      description: What appeared in the voice readout bar
+      placeholder: "have a cook chapter two verse two"
+    validations:
+      required: true
+  - type: input
+    id: engine
+    attributes:
+      label: Voice Engine & Language
+      placeholder: "Sherpa-ONNX Local (or WebView Speech en-PH)"
+    validations:
+      required: false

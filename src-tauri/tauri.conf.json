@@ -1,0 +1,55 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Audire",
+  "version": "0.1.0",
+  "identifier": "com.audire.bible",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "operator",
+        "title": "Audire — Operator",
+        "url": "index.html",
+        "width": 1200,
+        "height": 780,
+        "minWidth": 880,
+        "minHeight": 580,
+        "resizable": true,
+        "fullscreen": false
+      },
+      {
+        "label": "output",
+        "title": "Audire — Output",
+        "url": "index.html?window=output",
+        "width": 1280,
+        "height": 720,
+        "decorations": false,
+        "resizable": true,
+        "visible": false,
+        "focus": false,
+        "alwaysOnTop": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico"
+    ],
+    "resources": [
+      "resources/kjv.json",
+      "resources/aliases.json"
+    ]
+  }
+}

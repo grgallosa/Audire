@@ -1,0 +1,30 @@
+name: Bug Report
+description: Report a bug in Audire (UI, lookup, dual-screen output, or voice pipeline)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A clear description of the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Audire
+        2. Type or speak '...'
+        3. Observe...
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, display setup, and voice engine (Sherpa-ONNX Local vs WebView Speech)
+      placeholder: "Windows 11, Dual 1080p monitors, Sherpa-ONNX Local"
+    validations:
+      required: true
