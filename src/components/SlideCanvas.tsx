@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { DisplaySlide, OutputState } from "../types/presentation";
+import { AudireMark } from "./AudireMark";
 
 interface SlideCanvasProps {
   slide: DisplaySlide | null;
@@ -102,7 +103,10 @@ export function SlideCanvas({ slide, mode, isPreview = false }: SlideCanvasProps
     return (
       <div ref={frameRef} className="slide-canvas slide-canvas--hold">
         <div className="hold-mark">
-          <div className="hold-mark__emblem" aria-hidden="true" />
+          <AudireMark
+            size={isPreview ? 24 : 44}
+            className="hold-mark__emblem"
+          />
           <div className="hold-mark__title">AUDIRE</div>
           {!isPreview && (
             <div className="hold-mark__sub">STANDBY · READY FOR SCRIPTURE</div>

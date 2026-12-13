@@ -38,6 +38,7 @@ import type {
   VoiceStatusPayload,
   VoiceTranscriptPayload,
 } from "../types/presentation";
+import { AudireMark } from "./AudireMark";
 import { SlideCanvas } from "./SlideCanvas";
 
 interface SpeechRecognitionAlternativeLike {
@@ -901,7 +902,7 @@ export function OperatorApp() {
       <header className="cockpit-header">
         <div className="header-left">
           <div className="brand-lockup">
-            <span className="brand-mark" aria-hidden="true" />
+            <AudireMark size={20} className="brand-mark" />
             <span className="brand-title">Audire</span>
           </div>
 

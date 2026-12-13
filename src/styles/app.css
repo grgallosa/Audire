@@ -173,10 +173,8 @@ body,
 }
 
 .brand-mark {
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  background: var(--ink);
+  display: block;
+  color: var(--ink);
   flex-shrink: 0;
 }
 
@@ -1402,9 +1400,8 @@ body,
 }
 
 .hold-mark__emblem {
-  width: 28px;
-  height: 28px;
-  border: 1px solid rgba(249, 250, 251, 0.35);
+  display: block;
+  color: rgba(249, 250, 251, 0.85);
 }
 
 .hold-mark__title {
