@@ -21,6 +21,19 @@ pub fn run() {
         .setup(|app| {
             let app_handle = app.handle().clone();
 
+            if let Ok(resource_dir) = app_handle.path().resource_dir() {
+                crate::voice::asr::set_bundled_resource_dir(resource_dir.clone());
+                for alias_candidate in [
+                    resource_dir.join("resources").join("aliases.json"),
+                    resource_dir.join("aliases.json"),
+                ] {
+                    if alias_candidate.exists() {
+                        let _ = crate::voice::normalize::load_aliases_from_path(&alias_candidate);
+                        break;
+                    }
+                }
+            }
+
             // Resolve local SQLite path inside app data directory.
             let db_path = app_handle
                 .path()

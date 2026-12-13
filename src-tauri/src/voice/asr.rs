@@ -219,8 +219,26 @@ pub fn resolve_sherpa_files(root_dir: &Path) -> Result<SherpaModelFiles, AsrErro
     ))
 }
 
+static BUNDLED_RESOURCE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Register Tauri's resolved `resource_dir()` so packaged builds locate `resources/sherpa-onnx`.
+pub fn set_bundled_resource_dir(dir: PathBuf) {
+    let _ = BUNDLED_RESOURCE_DIR.set(dir);
+}
+
 /// Auto-discover bundled Sherpa-ONNX directory in `resources/sherpa-onnx`.
 pub fn resolve_default_sherpa_dir() -> Option<PathBuf> {
+    if let Some(res_dir) = BUNDLED_RESOURCE_DIR.get() {
+        for candidate in [
+            res_dir.join("resources").join("sherpa-onnx"),
+            res_dir.join("sherpa-onnx"),
+        ] {
+            if resolve_sherpa_files(&candidate).is_ok() {
+                return Some(candidate);
+            }
+        }
+    }
+
     let dev_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("resources")
         .join("sherpa-onnx");
