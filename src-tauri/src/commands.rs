@@ -655,6 +655,15 @@ pub fn get_voice_status(state: State<'_, AppState>) -> Result<VoiceStatusPayload
 }
 
 #[tauri::command]
+pub fn get_groq_api_key(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let voice = state
+        .voice
+        .lock()
+        .map_err(|_| "Voice controller lock poisoned".to_string())?;
+    Ok(voice.settings().groq_api_key)
+}
+
+#[tauri::command]
 pub fn start_voice_listening(
     app: AppHandle,
     state: State<'_, AppState>,

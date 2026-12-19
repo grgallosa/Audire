@@ -54,7 +54,13 @@ export interface DisplaySlide {
   source: DispatchSource;
 }
 
-export type VoiceEngineKind = "sherpaOnnxLocal" | "webViewSpeech";
+export type VoiceEngineKind =
+  | "sherpaWhisperLocal"
+  | "sherpaOnnxLocal"
+  | "groqCloudWhisper"
+  | "webViewSpeech";
+
+export type VoiceAsrMode = "local" | "groq";
 
 export interface MicrophoneInfo {
   id: string;
@@ -73,6 +79,8 @@ export interface VoiceSettings {
   denoiseEnabled: boolean;
   enhanceModelPath: string | null;
   hotwordsScore?: number;
+  asrMode: VoiceAsrMode;
+  groqApiKey?: string | null;
 }
 
 export interface VoiceStatusPayload {
@@ -90,6 +98,8 @@ export interface VoiceStatusPayload {
   denoiseEnabled: boolean;
   enhanceModelPath: string | null;
   hotwordsScore: number;
+  asrMode: VoiceAsrMode;
+  hasGroqApiKey: boolean;
   gtcrnActive: boolean;
   activeContextLabel: string | null;
   error: string | null;
@@ -117,6 +127,12 @@ export interface VoiceTranscriptPayload {
 
 export interface VoiceVadPayload {
   speechDetected: boolean;
+  audioLevel: number;
+}
+
+export interface VoiceAudioSegmentPayload {
+  wavBase64: string;
+  durationMs: number;
 }
 
 export interface VoiceMatchEvent {
@@ -191,3 +207,4 @@ export const VOICE_MATCH_EVENT = "voice:match";
 export const VOICE_STATUS_EVENT = "voice:status";
 export const VOICE_TRANSCRIPT_EVENT = "voice:transcript";
 export const VOICE_VAD_EVENT = "voice:vad";
+export const VOICE_AUDIO_SEGMENT_EVENT = "voice:audio-segment";

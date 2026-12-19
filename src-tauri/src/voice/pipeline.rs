@@ -9,20 +9,21 @@ use tauri::{AppHandle, Emitter};
 use crate::bible::db::BibleDb;
 use crate::bible::parser::ParsedReference;
 use crate::state::{
-    DispatchSource, DisplaySlide, MatchKind, MatchReason, VerseRef, VoiceEngineKind,
-    VoiceMatchEvent, VoiceSettings, VoiceStatusPayload, VoiceTranscriptPayload, VoiceVadPayload,
-    SETTING_AUTO_LIVE_COOLDOWN_MS, SETTING_AUTO_LIVE_DEBOUNCE_MS, SETTING_AUTO_LIVE_ENABLED,
-    SETTING_VERSES_PER_SLIDE, SETTING_VOICE_CONTEXT_TTL, SETTING_VOICE_DENOISE_ENABLED,
-    SETTING_VOICE_ENHANCE_MODEL_PATH, SETTING_VOICE_HOTWORDS_SCORE, SETTING_VOICE_MIC_ID,
-    SETTING_VOICE_MODEL_PATH, VOICE_MATCH_EVENT, VOICE_STATUS_EVENT, VOICE_TRANSCRIPT_EVENT,
-    VOICE_VAD_EVENT,
+    DispatchSource, DisplaySlide, MatchKind, MatchReason, VerseRef, VoiceAudioSegmentPayload,
+    VoiceEngineKind, VoiceMatchEvent, VoiceSettings, VoiceStatusPayload, VoiceTranscriptPayload,
+    VoiceVadPayload, SETTING_AUTO_LIVE_COOLDOWN_MS, SETTING_AUTO_LIVE_DEBOUNCE_MS,
+    SETTING_AUTO_LIVE_ENABLED, SETTING_VERSES_PER_SLIDE, SETTING_VOICE_ASR_MODE,
+    SETTING_VOICE_CONTEXT_TTL, SETTING_VOICE_DENOISE_ENABLED, SETTING_VOICE_ENHANCE_MODEL_PATH,
+    SETTING_VOICE_GROQ_API_KEY, SETTING_VOICE_HOTWORDS_SCORE, SETTING_VOICE_MIC_ID,
+    SETTING_VOICE_MODEL_PATH, VOICE_AUDIO_SEGMENT_EVENT, VOICE_MATCH_EVENT, VOICE_STATUS_EVENT,
+    VOICE_TRANSCRIPT_EVENT, VOICE_VAD_EVENT,
 };
 
 use super::asr::{
     detect_active_engine, effective_model_dir, SherpaOnnxTranscriber, SherpaRuntimeConfig,
     Transcriber, DEFAULT_HOTWORDS_SCORE,
 };
-use super::audio::{start_capture, AudioCaptureHandle};
+use super::audio::{start_capture, AudioCaptureHandle, SAMPLE_RATE_HZ};
 use super::auto_live::{
     chunk_verses_into_slides, AutoLiveGate, GateDecision, RefKey, DEFAULT_AUTO_LIVE_COOLDOWN_MS,
     DEFAULT_AUTO_LIVE_DEBOUNCE_MS, DEFAULT_VERSES_PER_SLIDE,
@@ -31,6 +32,10 @@ use super::context::{VerseBoundsCache, VoiceContext, DEFAULT_CONTEXT_TTL_SECS};
 use super::denoise::{AudioCleaner, DenoiseConfig, DEFAULT_ENHANCE_WET_MIX};
 use super::normalize::{
     extract_quote_tokens, extract_spoken_candidates_with_bounds, SpokenCandidate,
+};
+use super::whisper::{
+    encode_pcm_f32_to_wav_base64, resolve_silero_vad_path, resolve_whisper_files,
+    FallbackSpeechSegmenter, SherpaOnnxSileroVad, SherpaOnnxWhisperRecognizer,
 };
 
 /// Minimum confidence margin over a competing distinct book candidate required before
@@ -654,8 +659,8 @@ pub fn load_voice_settings(db: &BibleDb) -> VoiceSettings {
         .get_setting(SETTING_VOICE_DENOISE_ENABLED)
         .ok()
         .flatten()
-        .map(|v| v != "false" && v != "0")
-        .unwrap_or(true);
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or(false);
     let enhance_model_path = db
         .get_setting(SETTING_VOICE_ENHANCE_MODEL_PATH)
         .ok()
@@ -667,6 +672,17 @@ pub fn load_voice_settings(db: &BibleDb) -> VoiceSettings {
         .and_then(|v| v.parse::<f32>().ok())
         .unwrap_or(DEFAULT_HOTWORDS_SCORE)
         .clamp(0.5, 5.0);
+    let asr_mode = db
+        .get_setting(SETTING_VOICE_ASR_MODE)
+        .ok()
+        .flatten()
+        .map(|v| if v.trim().eq_ignore_ascii_case("groq") { "groq".to_string() } else { "local".to_string() })
+        .unwrap_or_else(|| "local".to_string());
+    let groq_api_key = db
+        .get_setting(SETTING_VOICE_GROQ_API_KEY)
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty());
 
     VoiceSettings {
         microphone_id: microphone_id.filter(|s| !s.trim().is_empty()),
@@ -679,6 +695,8 @@ pub fn load_voice_settings(db: &BibleDb) -> VoiceSettings {
         denoise_enabled,
         enhance_model_path: enhance_model_path.filter(|s| !s.trim().is_empty()),
         hotwords_score,
+        asr_mode,
+        groq_api_key,
     }
 }
 
@@ -731,6 +749,18 @@ pub fn save_voice_settings(db: &BibleDb, settings: &VoiceSettings) {
         SETTING_VOICE_HOTWORDS_SCORE,
         &format!("{:.2}", settings.hotwords_score.clamp(0.5, 5.0)),
     );
+    let _ = db.set_setting(
+        SETTING_VOICE_ASR_MODE,
+        if settings.asr_mode.eq_ignore_ascii_case("groq") {
+            "groq"
+        } else {
+            "local"
+        },
+    );
+    let _ = db.set_setting(
+        SETTING_VOICE_GROQ_API_KEY,
+        settings.groq_api_key.as_deref().unwrap_or(""),
+    );
 }
 
 /// Manages live audio capture thread, VAD activity state, settings, and the `VoicePipeline`.
@@ -763,6 +793,11 @@ impl VoiceController {
     }
 
     pub fn update_settings(&mut self, settings: VoiceSettings) {
+        let next_groq_key = match settings.groq_api_key {
+            Some(ref k) if k.trim().is_empty() => None,
+            Some(k) => Some(k.trim().to_string()),
+            None => self.settings.groq_api_key.clone(),
+        };
         let sanitized = VoiceSettings {
             microphone_id: settings.microphone_id.filter(|s| !s.trim().is_empty()),
             model_path: settings.model_path.filter(|s| !s.trim().is_empty()),
@@ -774,13 +809,34 @@ impl VoiceController {
             denoise_enabled: settings.denoise_enabled,
             enhance_model_path: settings.enhance_model_path.filter(|s| !s.trim().is_empty()),
             hotwords_score: settings.hotwords_score.clamp(0.5, 5.0),
+            asr_mode: if settings.asr_mode.trim().eq_ignore_ascii_case("groq") {
+                "groq".to_string()
+            } else {
+                "local".to_string()
+            },
+            groq_api_key: next_groq_key,
         };
         self.pipeline.update_settings(&sanitized);
         self.settings = sanitized;
     }
 
+    fn resolve_engine(&self) -> (VoiceEngineKind, &'static str) {
+        if self.settings.asr_mode.eq_ignore_ascii_case("groq") {
+            return (VoiceEngineKind::GroqCloudWhisper, "Groq Whisper");
+        }
+        let configured_dir = self
+            .settings
+            .model_path
+            .as_deref()
+            .map(std::path::Path::new);
+        if resolve_whisper_files(configured_dir).is_some() {
+            return (VoiceEngineKind::SherpaWhisperLocal, "Whisper Local");
+        }
+        detect_active_engine(self.settings.model_path.as_deref())
+    }
+
     pub fn status(&self) -> VoiceStatusPayload {
-        let (engine, engine_label) = detect_active_engine(self.settings.model_path.as_deref());
+        let (engine, engine_label) = self.resolve_engine();
         VoiceStatusPayload {
             listening: self.listening,
             speech_detected: self.speech_detected.load(Ordering::Relaxed),
@@ -796,6 +852,8 @@ impl VoiceController {
             denoise_enabled: self.settings.denoise_enabled,
             enhance_model_path: self.settings.enhance_model_path.clone(),
             hotwords_score: self.settings.hotwords_score,
+            asr_mode: self.settings.asr_mode.clone(),
+            has_groq_api_key: self.settings.groq_api_key.is_some(),
             gtcrn_active: self.gtcrn_active,
             active_context_label: self.pipeline.active_context_label(now_millis()),
             error: self.last_error.clone(),
@@ -810,26 +868,29 @@ impl VoiceController {
         self.last_error = None;
         self.speech_detected.store(false, Ordering::SeqCst);
 
-        let mut local_asr: Option<Box<dyn Transcriber>> = None;
-        if let Some(model_dir) = effective_model_dir(self.settings.model_path.as_deref()) {
-            let runtime_cfg = SherpaRuntimeConfig {
-                hotwords_score: self.settings.hotwords_score,
-            };
-            match SherpaOnnxTranscriber::try_load_with_config(&model_dir, runtime_cfg) {
-                Ok(transcriber) => {
-                    local_asr = Some(Box::new(transcriber));
-                }
-                Err(err) => {
-                    self.last_error = Some(format!(
-                        "{err}; falling back to WebView Speech"
-                    ));
-                }
-            }
-        }
+        let (active_engine, _) = self.resolve_engine();
+        let configured_dir = self
+            .settings
+            .model_path
+            .as_deref()
+            .map(std::path::Path::new);
 
-        let transcript_tx = if local_asr.is_some() {
+        // Load Silero VAD when available (used by both Local Whisper and Groq Cloud).
+        let mut silero_vad: Option<SherpaOnnxSileroVad> =
+            if matches!(
+                active_engine,
+                VoiceEngineKind::SherpaWhisperLocal | VoiceEngineKind::GroqCloudWhisper
+            ) {
+                resolve_silero_vad_path(configured_dir)
+                    .and_then(|(dll, model)| SherpaOnnxSileroVad::load(&dll, &model).ok())
+            } else {
+                None
+            };
+        let mut fallback_segmenter = FallbackSpeechSegmenter::default();
+
+        // Spawn transcript ingest worker for local engines.
+        let spawn_ingest_worker = |app_for_ingest: AppHandle| -> mpsc::Sender<(String, bool)> {
             let (tx, rx) = mpsc::channel::<(String, bool)>();
-            let app_for_ingest = app.clone();
             std::thread::spawn(move || {
                 use tauri::Manager;
                 while let Ok((text, is_final)) = rx.recv() {
@@ -853,21 +914,76 @@ impl VoiceController {
                         if let Some(chunks) = output.auto_live_chunks {
                             if let Ok(mut pres) = state.presentation.lock() {
                                 pres.apply_live_chunks(chunks);
+                                if let Ok(db) = state.db.lock() {
+                                    crate::state::persist_live_ref(&db, pres.live.as_ref());
+                                    crate::state::hydrate_cached_translations(&db, &mut pres);
+                                }
                                 let snap = pres.clone();
                                 drop(pres);
-                                if let Ok(db) = state.db.lock() {
-                                    crate::state::persist_live_ref(&db, snap.live.as_ref());
-                                }
                                 crate::commands::broadcast_state(&app_for_ingest, &snap);
                             }
                         }
                     }
                 }
             });
-            Some(tx)
-        } else {
-            None
+            tx
         };
+
+        let mut local_streaming_asr: Option<Box<dyn Transcriber>> = None;
+        let mut streaming_tx: Option<mpsc::Sender<(String, bool)>> = None;
+        let mut whisper_seg_tx: Option<mpsc::Sender<Vec<f32>>> = None;
+        let use_groq_cloud = active_engine == VoiceEngineKind::GroqCloudWhisper;
+
+        if use_groq_cloud {
+            if self.settings.groq_api_key.is_none() {
+                self.last_error = Some(
+                    "Groq API key not set — enter your gsk_... key in Voice Settings.".to_string(),
+                );
+            }
+        } else if active_engine == VoiceEngineKind::SherpaWhisperLocal {
+            if let Some(files) = resolve_whisper_files(configured_dir) {
+                match SherpaOnnxWhisperRecognizer::load(&files) {
+                    Ok(recognizer) => {
+                        let tx = spawn_ingest_worker(app.clone());
+                        let (seg_tx, seg_rx) = mpsc::channel::<Vec<f32>>();
+                        std::thread::spawn(move || {
+                            while let Ok(segment) = seg_rx.recv() {
+                                if let Ok(text) = recognizer.decode_segment(&segment) {
+                                    let trimmed = text.trim();
+                                    if !trimmed.is_empty() {
+                                        let _ = tx.send((trimmed.to_string(), true));
+                                    }
+                                }
+                            }
+                        });
+                        whisper_seg_tx = Some(seg_tx);
+                    }
+                    Err(err) => {
+                        self.last_error = Some(format!(
+                            "Whisper load failed ({err}); falling back to streaming"
+                        ));
+                    }
+                }
+            }
+        }
+
+        if !use_groq_cloud && whisper_seg_tx.is_none() {
+            if let Some(model_dir) = effective_model_dir(self.settings.model_path.as_deref()) {
+                let runtime_cfg = SherpaRuntimeConfig {
+                    hotwords_score: self.settings.hotwords_score,
+                };
+                match SherpaOnnxTranscriber::try_load_with_config(&model_dir, runtime_cfg) {
+                    Ok(transcriber) => {
+                        local_streaming_asr = Some(Box::new(transcriber));
+                        streaming_tx = Some(spawn_ingest_worker(app.clone()));
+                    }
+                    Err(err) => {
+                        self.last_error =
+                            Some(format!("{err}; falling back to WebView Speech"));
+                    }
+                }
+            }
+        }
 
         let cleaner = AudioCleaner::new(
             &DenoiseConfig {
@@ -886,30 +1002,80 @@ impl VoiceController {
 
         let speech_flag = Arc::clone(&self.speech_detected);
         let app_for_vad = app.clone();
+        let has_groq_key = self.settings.groq_api_key.is_some();
 
         let mut last_vad = false;
+        let mut last_vad_emit_ms = now_millis();
         let mut last_inspect_ms = now_millis();
 
-        match start_capture(self.settings.microphone_id.as_deref(), cleaner, move |frame, is_speech| {
+        match start_capture(self.settings.microphone_id.as_deref(), cleaner, move |frame, energy_speech| {
+            // Compute normalized mic input level (0.0..=1.0) for live VU meter.
+            let rms = if frame.is_empty() {
+                0.0
+            } else {
+                let sum_sq: f32 = frame.iter().map(|&s| s * s).sum();
+                (sum_sq / frame.len() as f32).sqrt()
+            };
+            let audio_level = (rms * 4.5).clamp(0.0, 1.0);
+
+            // Feed Silero VAD when loaded, otherwise use energy VAD + fallback segmenter.
+            let mut completed_segments: Vec<Vec<f32>> = Vec::new();
+            let is_speech = if let Some(ref mut svad) = silero_vad {
+                svad.accept_pcm(frame);
+                while let Some(seg) = svad.pop_segment() {
+                    completed_segments.push(seg);
+                }
+                svad.is_speech_detected()
+            } else {
+                if use_groq_cloud || whisper_seg_tx.is_some() {
+                    if let Some(seg) = fallback_segmenter.push_frame(frame, energy_speech) {
+                        completed_segments.push(seg);
+                    }
+                }
+                energy_speech
+            };
+
             speech_flag.store(is_speech, Ordering::Relaxed);
-            if is_speech != last_vad {
+            let now = now_millis();
+            if is_speech != last_vad || now.saturating_sub(last_vad_emit_ms) >= 90 {
                 last_vad = is_speech;
+                last_vad_emit_ms = now;
                 let _ = app_for_vad.emit(
                     VOICE_VAD_EVENT,
                     VoiceVadPayload {
                         speech_detected: is_speech,
+                        audio_level,
                     },
                 );
             }
 
-            if let Some(ref mut asr) = local_asr {
+            if !completed_segments.is_empty() {
+                if use_groq_cloud && has_groq_key {
+                    for seg in completed_segments {
+                        let duration_ms = ((seg.len() as u64 * 1000) / SAMPLE_RATE_HZ as u64) as u32;
+                        if duration_ms >= 350 {
+                            let wav_base64 = encode_pcm_f32_to_wav_base64(&seg, SAMPLE_RATE_HZ);
+                            let _ = app_for_vad.emit(
+                                VOICE_AUDIO_SEGMENT_EVENT,
+                                VoiceAudioSegmentPayload {
+                                    wav_base64,
+                                    duration_ms,
+                                },
+                            );
+                        }
+                    }
+                } else if let Some(ref seg_tx) = whisper_seg_tx {
+                    for seg in completed_segments {
+                        let _ = seg_tx.send(seg);
+                    }
+                }
+            } else if let Some(ref mut asr) = local_streaming_asr {
                 if let Ok(Some(ev)) = asr.accept_pcm_16k_event(frame) {
-                    let now = now_millis();
                     if ev.is_final
                         || now.saturating_sub(last_inspect_ms) >= PARTIAL_INSPECT_INTERVAL_MS
                     {
                         last_inspect_ms = now;
-                        if let Some(ref tx) = transcript_tx {
+                        if let Some(ref tx) = streaming_tx {
                             let _ = tx.send((ev.text, ev.is_final));
                         }
                     }
@@ -921,7 +1087,7 @@ impl VoiceController {
                 self.listening = true;
             }
             Err(err) => {
-                let (engine, _) = detect_active_engine(self.settings.model_path.as_deref());
+                let (engine, _) = self.resolve_engine();
                 if engine == VoiceEngineKind::WebViewSpeech {
                     self.listening = true;
                     self.last_error = Some(format!(

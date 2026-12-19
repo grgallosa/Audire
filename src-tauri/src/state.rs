@@ -10,6 +10,7 @@ pub const VOICE_MATCH_EVENT: &str = "voice:match";
 pub const VOICE_STATUS_EVENT: &str = "voice:status";
 pub const VOICE_TRANSCRIPT_EVENT: &str = "voice:transcript";
 pub const VOICE_VAD_EVENT: &str = "voice:vad";
+pub const VOICE_AUDIO_SEGMENT_EVENT: &str = "voice:audio-segment";
 pub const SETTING_LAST_LIVE_REF: &str = "last_live_ref";
 pub const SETTING_SELECTED_MONITOR: &str = "selected_monitor_id";
 pub const SETTING_VOICE_MIC_ID: &str = "voice_mic_id";
@@ -22,6 +23,8 @@ pub const SETTING_VERSES_PER_SLIDE: &str = "voice_verses_per_slide";
 pub const SETTING_VOICE_DENOISE_ENABLED: &str = "voice_denoise_enabled";
 pub const SETTING_VOICE_ENHANCE_MODEL_PATH: &str = "voice_enhance_model_path";
 pub const SETTING_VOICE_HOTWORDS_SCORE: &str = "voice_hotwords_score";
+pub const SETTING_VOICE_ASR_MODE: &str = "voice_asr_mode";
+pub const SETTING_VOICE_GROQ_API_KEY: &str = "voice_groq_api_key";
 pub const SETTING_DISPLAY_LANGUAGE: &str = "display_language";
 
 pub fn normalize_display_language(lang: &str) -> &'static str {
@@ -166,8 +169,14 @@ pub struct VoiceMatchEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum VoiceEngineKind {
+    SherpaWhisperLocal,
     SherpaOnnxLocal,
+    GroqCloudWhisper,
     WebViewSpeech,
+}
+
+fn default_asr_mode() -> String {
+    "local".to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -184,6 +193,10 @@ pub struct VoiceSettings {
     pub enhance_model_path: Option<String>,
     #[serde(default = "default_hotwords_score")]
     pub hotwords_score: f32,
+    #[serde(default = "default_asr_mode")]
+    pub asr_mode: String,
+    #[serde(default)]
+    pub groq_api_key: Option<String>,
 }
 
 fn default_hotwords_score() -> f32 {
@@ -200,9 +213,11 @@ impl Default for VoiceSettings {
             auto_live_debounce_ms: 400,
             auto_live_cooldown_ms: 4_000,
             verses_per_slide: 2,
-            denoise_enabled: true,
+            denoise_enabled: false,
             enhance_model_path: None,
             hotwords_score: default_hotwords_score(),
+            asr_mode: default_asr_mode(),
+            groq_api_key: None,
         }
     }
 }
@@ -224,6 +239,8 @@ pub struct VoiceStatusPayload {
     pub denoise_enabled: bool,
     pub enhance_model_path: Option<String>,
     pub hotwords_score: f32,
+    pub asr_mode: String,
+    pub has_groq_api_key: bool,
     pub gtcrn_active: bool,
     pub active_context_label: Option<String>,
     pub error: Option<String>,
@@ -243,10 +260,18 @@ pub struct VoiceTranscriptPayload {
     pub timestamp_ms: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceVadPayload {
     pub speech_detected: bool,
+    pub audio_level: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceAudioSegmentPayload {
+    pub wav_base64: String,
+    pub duration_ms: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

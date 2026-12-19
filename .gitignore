@@ -15,12 +15,14 @@ src-tauri/target/
 design-ref/
 
 # Large Sherpa-ONNX runtime binaries & model weights (keep aliases.json & kjv.json)
+src-tauri/resources/sherpa-onnx/**/*.onnx
 src-tauri/resources/sherpa-onnx/*.onnx
 src-tauri/resources/sherpa-onnx/*.dll
 src-tauri/resources/sherpa-onnx/*.so
 src-tauri/resources/sherpa-onnx/*.dylib
 src-tauri/resources/sherpa-onnx/tokens.txt
 src-tauri/resources/sherpa-onnx/bpe.vocab
+src-tauri/resources/sherpa-onnx/sherpa-onnx-whisper-*/
 
 # OS & editor files
 .DS_Store

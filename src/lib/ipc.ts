@@ -8,6 +8,7 @@ import {
   VOICE_STATUS_EVENT,
   VOICE_TRANSCRIPT_EVENT,
   VOICE_VAD_EVENT,
+  VOICE_AUDIO_SEGMENT_EVENT,
   type BookInfo,
   type DisplayLanguage,
   type DispatchSource,
@@ -19,6 +20,7 @@ import {
   type SearchResponse,
   type SeedReport,
   type VerseRecord,
+  type VoiceAudioSegmentPayload,
   type VoiceMatchEvent,
   type VoiceSettings,
   type VoiceStatusPayload,
@@ -136,6 +138,10 @@ export function getVoiceStatus(): Promise<VoiceStatusPayload> {
   return invoke<VoiceStatusPayload>("get_voice_status");
 }
 
+export function getGroqApiKey(): Promise<string | null> {
+  return invoke<string | null>("get_groq_api_key");
+}
+
 export function startVoiceListening(): Promise<VoiceStatusPayload> {
   return invoke<VoiceStatusPayload>("start_voice_listening");
 }
@@ -200,6 +206,14 @@ export function subscribeVoiceVad(
   handler: (vad: VoiceVadPayload) => void,
 ): Promise<UnlistenFn> {
   return listen<VoiceVadPayload>(VOICE_VAD_EVENT, (event) => {
+    handler(event.payload);
+  });
+}
+
+export function subscribeVoiceAudioSegments(
+  handler: (seg: VoiceAudioSegmentPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<VoiceAudioSegmentPayload>(VOICE_AUDIO_SEGMENT_EVENT, (event) => {
     handler(event.payload);
   });
 }

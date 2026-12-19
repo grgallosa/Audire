@@ -161,6 +161,7 @@ pub fn run() {
             commands::set_output_visible,
             commands::list_microphones,
             commands::get_voice_status,
+            commands::get_groq_api_key,
             commands::start_voice_listening,
             commands::stop_voice_listening,
             commands::update_voice_settings,

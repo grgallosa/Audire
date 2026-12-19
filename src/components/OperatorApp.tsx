@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   acceptVoiceSuggestion,
+  getGroqApiKey,
   getPresentationState,
   getVoiceStatus,
   goLive,
@@ -21,6 +22,7 @@ import {
   stepVerse,
   stopVoiceListening,
   subscribePresentationState,
+  subscribeVoiceAudioSegments,
   subscribeVoiceMatches,
   subscribeVoiceStatus,
   subscribeVoiceTranscript,
@@ -28,6 +30,7 @@ import {
   undoLive,
   updateVoiceSettings,
 } from "../lib/ipc";
+import { transcribeWithGroqWhisper } from "../lib/groqAsr";
 import { translateVerseText } from "../lib/translate";
 import type {
   BookInfo,
@@ -38,6 +41,7 @@ import type {
   PresentationState,
   SearchResponse,
   VerseRecord,
+  VoiceAsrMode,
   VoiceMatchEvent,
   VoiceStatusPayload,
   VoiceTranscriptPayload,
@@ -105,6 +109,8 @@ export function OperatorApp() {
     useState<VoiceTranscriptPayload | null>(null);
   const [voiceBridgeError, setVoiceBridgeError] = useState<string | null>(null);
   const [enhancePathDraft, setEnhancePathDraft] = useState<string>("");
+  const [groqKeyDraft, setGroqKeyDraft] = useState<string>("");
+  const [micLevel, setMicLevel] = useState<number>(0);
   const [voiceSettingsOpen, setVoiceSettingsOpen] = useState<boolean>(false);
   const [showVerseJump, setShowVerseJump] = useState<boolean>(false);
   const [theme, setTheme] = useState<"light" | "dark">(() => {
@@ -233,10 +239,41 @@ export function OperatorApp() {
 
     subscribeVoiceVad((vad) => {
       if (active) {
+        setMicLevel(vad.audioLevel ?? 0);
         setVoiceStatus((prev) =>
           prev ? { ...prev, speechDetected: vad.speechDetected } : prev,
         );
       }
+    })
+      .then((fn) => {
+        if (!active) fn();
+        else unlisteners.push(fn);
+      })
+      .catch(() => {});
+
+    subscribeVoiceAudioSegments((seg) => {
+      if (!active) return;
+      void getGroqApiKey()
+        .then(async (key) => {
+          if (!active) return;
+          if (!key) {
+            setVoiceBridgeError(
+              "Groq API key not set — open Voice Settings to add your key.",
+            );
+            return;
+          }
+          setVoiceBridgeError(null);
+          const text = await transcribeWithGroqWhisper(seg.wavBase64, key);
+          if (!active || !text) return;
+          await ingestVoiceTranscript(text, true);
+        })
+        .catch((err) => {
+          if (active) {
+            setVoiceBridgeError(
+              err instanceof Error ? err.message : String(err),
+            );
+          }
+        });
     })
       .then((fn) => {
         if (!active) fn();
@@ -641,6 +678,7 @@ export function OperatorApp() {
       setVoiceStatus(next);
       if (!next.listening) {
         setLastTranscript(null);
+        setMicLevel(0);
       }
     } catch (err) {
       setVoiceBridgeError(`Voice error: ${String(err)}`);
@@ -659,9 +697,19 @@ export function OperatorApp() {
         versesPerSlide: number;
         denoiseEnabled: boolean;
         enhanceModelPath: string | null;
+        asrMode: VoiceAsrMode;
+        groqApiKey: string | null;
       }>,
     ) => {
       try {
+        const wasListening = voiceStatus?.listening === true;
+        const engineChanged =
+          (patch.asrMode !== undefined &&
+            patch.asrMode !== (voiceStatus?.asrMode ?? "local")) ||
+          (patch.microphoneId !== undefined &&
+            patch.microphoneId !== (voiceStatus?.selectedMicrophoneId ?? null)) ||
+          patch.groqApiKey !== undefined;
+
         const next = await updateVoiceSettings({
           microphoneId:
             patch.microphoneId !== undefined
@@ -682,15 +730,24 @@ export function OperatorApp() {
           versesPerSlide:
             patch.versesPerSlide ?? voiceStatus?.versesPerSlide ?? 2,
           denoiseEnabled:
-            patch.denoiseEnabled ?? voiceStatus?.denoiseEnabled ?? true,
+            patch.denoiseEnabled ?? voiceStatus?.denoiseEnabled ?? false,
           enhanceModelPath:
             patch.enhanceModelPath !== undefined
               ? patch.enhanceModelPath
               : (voiceStatus?.enhanceModelPath ?? null),
           hotwordsScore: voiceStatus?.hotwordsScore ?? 2.0,
+          asrMode: patch.asrMode ?? voiceStatus?.asrMode ?? "local",
+          groqApiKey: patch.groqApiKey !== undefined ? patch.groqApiKey : null,
         });
         setVoiceStatus(next);
         setEnhancePathDraft(next.enhanceModelPath ?? "");
+        setVoiceBridgeError(null);
+
+        if (wasListening && engineChanged) {
+          await stopVoiceListening();
+          const restarted = await startVoiceListening();
+          setVoiceStatus(restarted);
+        }
       } catch (err) {
         setStatusMessage(`Voice settings error: ${String(err)}`);
       }
@@ -1158,8 +1215,84 @@ export function OperatorApp() {
                 <div className="voice-popover__header">
                   <span className="voice-popover__title">Voice Settings</span>
                   <span className="pill">
-                    {voiceStatus?.engineLabel ?? "WebView Speech"}
+                    {voiceStatus?.engineLabel ?? "Whisper Local"}
                   </span>
+                </div>
+
+                <div className="voice-popover__row">
+                  <span>ASR Engine</span>
+                  <div className="segmented">
+                    {(
+                      [
+                        ["local", "Local"],
+                        ["groq", "Groq Cloud"],
+                      ] as const
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        className={`segmented__btn ${(voiceStatus?.asrMode ?? "local") === mode ? "segmented__btn--active" : ""}`}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => void patchVoiceSettings({ asrMode: mode })}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {(voiceStatus?.asrMode ?? "local") === "groq" && (
+                  <div className="voice-popover__enhance">
+                    <input
+                      type="password"
+                      className="voice-popover__input"
+                      aria-label="Groq API key"
+                      value={groqKeyDraft}
+                      onChange={(e) => setGroqKeyDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && groqKeyDraft.trim()) {
+                          e.preventDefault();
+                          void patchVoiceSettings({
+                            groqApiKey: groqKeyDraft.trim(),
+                          });
+                          setGroqKeyDraft("");
+                        }
+                      }}
+                      placeholder={
+                        voiceStatus?.hasGroqApiKey
+                          ? "Groq API key saved (enter new to replace)"
+                          : "Groq API key (gsk_...)"
+                      }
+                      spellCheck={false}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn--xs"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        if (groqKeyDraft.trim()) {
+                          void patchVoiceSettings({
+                            groqApiKey: groqKeyDraft.trim(),
+                          });
+                          setGroqKeyDraft("");
+                        }
+                      }}
+                    >
+                      Save
+                    </button>
+                  </div>
+                )}
+
+                <div className="voice-popover__row">
+                  <span>Mic Level</span>
+                  <div className="mic-meter" aria-label="Microphone input level">
+                    <div
+                      className={`mic-meter__fill ${micLevel > 0.85 ? "mic-meter__fill--hot" : ""}`}
+                      style={{
+                        width: `${Math.round((voiceStatus?.listening ? micLevel : 0) * 100)}%`,
+                      }}
+                    />
+                  </div>
                 </div>
 
                 <label className="voice-popover__row">

@@ -529,6 +529,25 @@ body,
   padding-top: var(--space-sm);
 }
 
+.mic-meter {
+  width: 156px;
+  height: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--surface-low);
+  overflow: hidden;
+}
+
+.mic-meter__fill {
+  height: 100%;
+  background: var(--listening-dot);
+  transition: width 80ms linear;
+}
+
+.mic-meter__fill--hot {
+  background: var(--danger);
+}
+
 .segmented {
   display: inline-flex;
   border: 1px solid var(--border);

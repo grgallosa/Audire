@@ -6,6 +6,7 @@ pub mod denoise;
 pub mod eval;
 pub mod normalize;
 pub mod pipeline;
+pub mod whisper;
 
 #[cfg(test)]
 mod tests {
@@ -895,5 +896,38 @@ mod tests {
         assert_eq!(rep.exact_hits, 1);
         assert_eq!(rep.top3_hits, 1);
         assert!(format_ab_report(&[rep]).contains("[denoise.rs]"));
+    }
+
+    #[test]
+    fn silero_vad_whisper_and_wav_base64_work_cleanly() {
+        use super::whisper::{
+            encode_pcm_f32_to_wav_base64, resolve_silero_vad_path, resolve_whisper_files,
+            SherpaOnnxSileroVad, SherpaOnnxWhisperRecognizer,
+        };
+
+        // WAV base64 encoder starts with "UklGR" ("RIFF" in base64).
+        let b64 = encode_pcm_f32_to_wav_base64(&[0.0, 0.25, -0.25, 0.5], 16_000);
+        assert!(b64.starts_with("UklGR"));
+
+        // If silero_vad.onnx is present locally, verify FFI init & PCM acceptance.
+        if let Some((dll, vad_model)) = resolve_silero_vad_path(None) {
+            let mut vad = SherpaOnnxSileroVad::load(&dll, &vad_model)
+                .expect("silero_vad.onnx should load cleanly");
+            let silence = vec![0.0f32; 1600];
+            vad.accept_pcm(&silence);
+            assert!(!vad.is_speech_detected());
+            assert!(vad.pop_segment().is_none());
+        }
+
+        // If whisper small.en is present locally, verify FFI init & decode cleanly.
+        if let Some(files) = resolve_whisper_files(None) {
+            let whisper = SherpaOnnxWhisperRecognizer::load(&files)
+                .expect("whisper small.en int8 should load cleanly");
+            let silence = vec![0.0f32; 16_000];
+            let text = whisper
+                .decode_segment(&silence)
+                .expect("whisper decode_segment should succeed");
+            assert!(text.len() < 200);
+        }
     }
 }
