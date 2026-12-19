@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,15 @@ pub const SETTING_VERSES_PER_SLIDE: &str = "voice_verses_per_slide";
 pub const SETTING_VOICE_DENOISE_ENABLED: &str = "voice_denoise_enabled";
 pub const SETTING_VOICE_ENHANCE_MODEL_PATH: &str = "voice_enhance_model_path";
 pub const SETTING_VOICE_HOTWORDS_SCORE: &str = "voice_hotwords_score";
+pub const SETTING_DISPLAY_LANGUAGE: &str = "display_language";
+
+pub fn normalize_display_language(lang: &str) -> &'static str {
+    match lang.trim().to_ascii_lowercase().as_str() {
+        "tl" | "fil" | "tagalog" => "tl",
+        "hil" | "hiligaynon" | "ilonggo" => "hil",
+        _ => "en",
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -275,6 +285,8 @@ pub struct PresentationState {
     pub live_range_index: usize,
     pub live_range_status: Option<RangeQueueStatus>,
     pub translation: String,
+    pub display_language: String,
+    pub translated_texts: HashMap<i64, String>,
     pub selected_monitor_id: Option<String>,
     pub output_visible: bool,
     pub total_verses: usize,
@@ -293,10 +305,42 @@ impl Default for PresentationState {
             live_range_index: 0,
             live_range_status: None,
             translation: DEFAULT_TRANSLATION.to_string(),
+            display_language: "en".to_string(),
+            translated_texts: HashMap::new(),
             selected_monitor_id: None,
             output_visible: false,
             total_verses: 0,
             revision: 0,
+        }
+    }
+}
+
+/// Populate `pres.translated_texts` from the local SQLite translation cache for
+/// all active Preview and Live verses whenever `display_language` is not English.
+pub fn hydrate_cached_translations(db: &BibleDb, pres: &mut PresentationState) {
+    if pres.display_language == "en" {
+        pres.translated_texts.clear();
+        return;
+    }
+    let mut ids: Vec<i64> = Vec::new();
+    if let Some(slide) = pres.preview.as_ref() {
+        for v in &slide.verses {
+            ids.push(v.id);
+        }
+    }
+    if let Some(slide) = pres.live.as_ref() {
+        for v in &slide.verses {
+            if !ids.contains(&v.id) {
+                ids.push(v.id);
+            }
+        }
+    }
+    match db.get_cached_translations(&ids, &pres.display_language) {
+        Ok(map) => {
+            pres.translated_texts = map;
+        }
+        Err(_) => {
+            pres.translated_texts.clear();
         }
     }
 }

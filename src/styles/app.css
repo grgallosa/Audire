@@ -772,6 +772,60 @@ body,
   white-space: nowrap;
 }
 
+.translate-toggle {
+  display: inline-flex;
+  align-items: center;
+  height: var(--control-h);
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-lowest);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.translate-toggle__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 100%;
+  padding: 0;
+  border: none;
+  border-right: 1px solid var(--border);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--ease-fast), color var(--ease-fast);
+}
+
+.translate-toggle__btn:last-of-type {
+  border-right: none;
+}
+
+.translate-toggle__btn:hover:not(.translate-toggle__btn--active) {
+  background: var(--surface-low);
+  color: var(--ink);
+}
+
+.translate-toggle__btn--active {
+  background: var(--live-bg);
+  color: var(--live-fg);
+  font-weight: 600;
+}
+
+.translate-toggle__status {
+  padding: 0 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
 /* Collapsible Verse Pill Grid (max-height 136px so Psalm 119 stays bounded) */
 .verse-jump-drawer {
   flex-shrink: 0;

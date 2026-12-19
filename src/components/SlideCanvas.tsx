@@ -1,20 +1,38 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import type { DisplaySlide, OutputState } from "../types/presentation";
+import type {
+  DisplayLanguage,
+  DisplaySlide,
+  OutputState,
+} from "../types/presentation";
 import { AudireMark } from "./AudireMark";
 
 interface SlideCanvasProps {
   slide: DisplaySlide | null;
   mode: OutputState;
+  displayLanguage?: DisplayLanguage;
+  translatedTexts?: Record<string, string>;
   isPreview?: boolean;
 }
+
+const DISPLAY_LANG_LABELS: Record<DisplayLanguage, string> = {
+  en: "",
+  tl: "TAGALOG",
+  hil: "HILIGAYNON",
+};
 
 /**
  * Pure presentation canvas shared by the frameless Output Window and Operator stage monitors.
  * Auto-scales verse typography based on both character count and live viewport dimensions so
  * text never clips or overflows across short or long passages.
  */
-export function SlideCanvas({ slide, mode, isPreview = false }: SlideCanvasProps) {
+export function SlideCanvas({
+  slide,
+  mode,
+  displayLanguage = "en",
+  translatedTexts,
+  isPreview = false,
+}: SlideCanvasProps) {
   const frameRef = useRef<HTMLDivElement | null>(null);
   const bodyBoxRef = useRef<HTMLDivElement | null>(null);
   const textRef = useRef<HTMLDivElement | null>(null);
@@ -22,15 +40,26 @@ export function SlideCanvas({ slide, mode, isPreview = false }: SlideCanvasProps
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [fontSizePx, setFontSizePx] = useState<number>(isPreview ? 18 : 54);
 
+  const resolvedVerses = useMemo(() => {
+    if (!slide) return [];
+    return slide.verses.map((v) => {
+      const translated =
+        displayLanguage !== "en" ? translatedTexts?.[String(v.id)] : undefined;
+      return {
+        ...v,
+        displayText: translated && translated.trim() ? translated : v.text,
+      };
+    });
+  }, [slide, displayLanguage, translatedTexts]);
+
   const verseContentKey = useMemo(() => {
-    if (!slide) return "";
-    return slide.verses.map((v) => `${v.verse}:${v.text}`).join("|");
-  }, [slide]);
+    if (resolvedVerses.length === 0) return "";
+    return resolvedVerses.map((v) => `${v.verse}:${v.displayText}`).join("|");
+  }, [resolvedVerses]);
 
   const totalChars = useMemo(() => {
-    if (!slide) return 0;
-    return slide.verses.reduce((sum, v) => sum + v.text.length + 4, 0);
-  }, [slide]);
+    return resolvedVerses.reduce((sum, v) => sum + v.displayText.length + 4, 0);
+  }, [resolvedVerses]);
 
   useEffect(() => {
     const el = frameRef.current;
@@ -127,13 +156,13 @@ export function SlideCanvas({ slide, mode, isPreview = false }: SlideCanvasProps
             className="slide-canvas__text"
             style={{ fontSize: `${fontSizePx}px` }}
           >
-            {slide.verses.map((v, idx) => (
+            {resolvedVerses.map((v, idx) => (
               <span key={v.id} className="slide-canvas__verse">
                 {showVerseNumbers && (
                   <sup className="slide-canvas__verse-num">{v.verse}</sup>
                 )}
-                {v.text}
-                {idx < slide.verses.length - 1 ? " " : ""}
+                {v.displayText}
+                {idx < resolvedVerses.length - 1 ? " " : ""}
               </span>
             ))}
           </div>
@@ -144,7 +173,9 @@ export function SlideCanvas({ slide, mode, isPreview = false }: SlideCanvasProps
         >
           <span className="slide-canvas__ref">{slide.label}</span>
           <span className="slide-canvas__translation">
-            {slide.reference.translation}
+            {displayLanguage !== "en"
+              ? `${slide.reference.translation} · ${DISPLAY_LANG_LABELS[displayLanguage]}`
+              : slide.reference.translation}
           </span>
         </div>
       </div>

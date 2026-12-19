@@ -11,7 +11,8 @@ use commands::{
     resolve_kjv_resource_path,
 };
 use state::{
-    load_persisted_live_slide, AppState, OutputState, PresentationState, SETTING_SELECTED_MONITOR,
+    hydrate_cached_translations, load_persisted_live_slide, normalize_display_language, AppState,
+    OutputState, PresentationState, SETTING_DISPLAY_LANGUAGE, SETTING_SELECTED_MONITOR,
 };
 use voice::pipeline::{load_voice_settings, VoiceController};
 
@@ -54,6 +55,12 @@ pub fn run() {
                 .get_setting(SETTING_SELECTED_MONITOR)
                 .ok()
                 .flatten();
+            let display_language = db
+                .get_setting(SETTING_DISPLAY_LANGUAGE)
+                .ok()
+                .flatten()
+                .map(|raw| normalize_display_language(&raw).to_string())
+                .unwrap_or_else(|| "en".to_string());
             let restored_live = load_persisted_live_slide(&db);
 
             let monitors = enumerate_monitors(&app_handle);
@@ -83,11 +90,14 @@ pub fn run() {
                 live_range_index: 0,
                 live_range_status: None,
                 translation: DEFAULT_TRANSLATION.to_string(),
+                display_language,
+                translated_texts: std::collections::HashMap::new(),
                 selected_monitor_id,
                 output_visible,
                 total_verses,
                 revision: 1,
             };
+            hydrate_cached_translations(&db, &mut presentation);
 
             // Keep Output window alive when user closes it; close app cleanly when Operator closes.
             if let Some(output_win) = app_handle.get_webview_window("output") {
@@ -144,6 +154,8 @@ pub fn run() {
             commands::step_verse,
             commands::set_output_mode,
             commands::undo_live,
+            commands::set_display_language,
+            commands::save_verse_translations,
             commands::list_monitors,
             commands::select_monitor,
             commands::set_output_visible,

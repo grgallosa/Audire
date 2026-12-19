@@ -9,6 +9,7 @@ import {
   VOICE_TRANSCRIPT_EVENT,
   VOICE_VAD_EVENT,
   type BookInfo,
+  type DisplayLanguage,
   type DispatchSource,
   type DispatchTarget,
   type MicrophoneInfo,
@@ -89,6 +90,22 @@ export function setOutputMode(mode: OutputState): Promise<PresentationState> {
 
 export function undoLive(): Promise<PresentationState> {
   return invoke<PresentationState>("undo_live");
+}
+
+export function setDisplayLanguage(
+  lang: DisplayLanguage,
+): Promise<PresentationState> {
+  return invoke<PresentationState>("set_display_language", { lang });
+}
+
+export function saveVerseTranslations(
+  lang: DisplayLanguage,
+  entries: Array<{ verseId: number; text: string }>,
+): Promise<PresentationState> {
+  return invoke<PresentationState>("save_verse_translations", {
+    lang,
+    entries,
+  });
 }
 
 export function listMonitors(): Promise<MonitorInfo[]> {

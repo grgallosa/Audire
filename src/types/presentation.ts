@@ -1,5 +1,7 @@
 export type OutputState = "live" | "clearText" | "blackScreen" | "holdLogo";
 
+export type DisplayLanguage = "en" | "tl" | "hil";
+
 export type DispatchSource =
   | "manual"
   | "voice"
@@ -157,6 +159,8 @@ export interface PresentationState {
   previousLive: DisplaySlide | null;
   liveRangeStatus: RangeQueueStatus | null;
   translation: string;
+  displayLanguage: DisplayLanguage;
+  translatedTexts: Record<string, string>;
   selectedMonitorId: string | null;
   outputVisible: boolean;
   totalVerses: number;

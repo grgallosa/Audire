@@ -63,6 +63,8 @@ export function OutputApp() {
       <SlideCanvas
         slide={state?.live ?? null}
         mode={state?.outputState ?? "holdLogo"}
+        displayLanguage={state?.displayLanguage ?? "en"}
+        translatedTexts={state?.translatedTexts}
       />
     </main>
   );

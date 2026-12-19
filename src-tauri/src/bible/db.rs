@@ -136,6 +136,13 @@ impl BibleDb {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS verse_translations (
+                verse_id INTEGER NOT NULL,
+                lang TEXT NOT NULL,
+                text TEXT NOT NULL,
+                PRIMARY KEY (verse_id, lang)
+            );
             "#,
         )?;
         Ok(())
@@ -596,6 +603,55 @@ impl BibleDb {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value],
         )?;
+        Ok(())
+    }
+
+    pub fn get_cached_translations(
+        &self,
+        verse_ids: &[i64],
+        lang: &str,
+    ) -> Result<std::collections::HashMap<i64, String>, DbError> {
+        let mut map = std::collections::HashMap::new();
+        if verse_ids.is_empty() || lang.is_empty() || lang == "en" {
+            return Ok(map);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT text FROM verse_translations WHERE verse_id = ?1 AND lang = ?2",
+        )?;
+        for &id in verse_ids {
+            if let Some(text) = stmt
+                .query_row(params![id, lang], |row| row.get::<_, String>(0))
+                .optional()?
+            {
+                map.insert(id, text);
+            }
+        }
+        Ok(map)
+    }
+
+    pub fn save_cached_translations(
+        &mut self,
+        lang: &str,
+        entries: &[(i64, String)],
+    ) -> Result<(), DbError> {
+        if entries.is_empty() || lang.is_empty() || lang == "en" {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO verse_translations (verse_id, lang, text)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(verse_id, lang) DO UPDATE SET text = excluded.text",
+            )?;
+            for (verse_id, text) in entries {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    stmt.execute(params![verse_id, lang, trimmed])?;
+                }
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 }

@@ -8,9 +8,10 @@ use tauri::{
 use crate::bible::canon::{all_books_info, BookInfo};
 use crate::bible::db::{SearchResponse, SeedReport, VerseRecord, DEFAULT_TRANSLATION};
 use crate::state::{
-    persist_live_ref, AppState, DispatchSource, DispatchTarget, DisplaySlide, MonitorInfo,
-    OutputState, PresentationState, VoiceMatchEvent, VoiceSettings, VoiceStatusPayload,
-    PRESENTATION_STATE_EVENT, SETTING_SELECTED_MONITOR, VOICE_STATUS_EVENT,
+    hydrate_cached_translations, normalize_display_language, persist_live_ref, AppState,
+    DispatchSource, DispatchTarget, DisplaySlide, MonitorInfo, OutputState, PresentationState,
+    VoiceMatchEvent, VoiceSettings, VoiceStatusPayload, PRESENTATION_STATE_EVENT,
+    SETTING_DISPLAY_LANGUAGE, SETTING_SELECTED_MONITOR, VOICE_STATUS_EVENT,
 };
 use crate::voice::audio::{list_microphones as enumerate_microphones, MicrophoneInfo};
 use crate::voice::pipeline::save_voice_settings;
@@ -242,7 +243,7 @@ pub fn dispatch_slide(
     let slide = DisplaySlide::from_verses(verses, source.unwrap_or(DispatchSource::Manual))
         .ok_or_else(|| "Cannot dispatch an empty verse selection".to_string())?;
 
-    let snapshot = {
+    let mut snapshot = {
         let mut pres = state
             .presentation
             .lock()
@@ -251,9 +252,15 @@ pub fn dispatch_slide(
         pres.clone()
     };
 
-    if target == DispatchTarget::Live {
-        if let Ok(db) = state.db.lock() {
+    if let Ok(db) = state.db.lock() {
+        if target == DispatchTarget::Live {
             persist_live_ref(&db, snapshot.live.as_ref());
+        }
+        if snapshot.display_language != "en" {
+            if let Ok(mut pres) = state.presentation.lock() {
+                hydrate_cached_translations(&db, &mut pres);
+                snapshot = pres.clone();
+            }
         }
     }
 
@@ -294,7 +301,7 @@ pub fn go_live(
     }
     .ok_or_else(|| "No preview slide staged to send live".to_string())?;
 
-    let snapshot = {
+    let mut snapshot = {
         let mut pres = state
             .presentation
             .lock()
@@ -306,6 +313,12 @@ pub fn go_live(
 
     if let Ok(db) = state.db.lock() {
         persist_live_ref(&db, snapshot.live.as_ref());
+        if snapshot.display_language != "en" {
+            if let Ok(mut pres) = state.presentation.lock() {
+                hydrate_cached_translations(&db, &mut pres);
+                snapshot = pres.clone();
+            }
+        }
     }
 
     broadcast_state(&app, &snapshot);
@@ -333,9 +346,15 @@ pub fn step_verse(
             }
         };
 
-        if let Some(snapshot) = handled {
+        if let Some(mut snapshot) = handled {
             if let Ok(db) = state.db.lock() {
                 persist_live_ref(&db, snapshot.live.as_ref());
+                if snapshot.display_language != "en" {
+                    if let Ok(mut pres) = state.presentation.lock() {
+                        hydrate_cached_translations(&db, &mut pres);
+                        snapshot = pres.clone();
+                    }
+                }
             }
             broadcast_state(&app, &snapshot);
             return Ok(snapshot);
@@ -385,7 +404,7 @@ pub fn step_verse(
     let slide = DisplaySlide::from_verses(vec![verse], DispatchSource::Manual)
         .ok_or_else(|| "Failed to build stepped slide".to_string())?;
 
-    let snapshot = {
+    let mut snapshot = {
         let mut pres = state
             .presentation
             .lock()
@@ -402,9 +421,15 @@ pub fn step_verse(
         pres.clone()
     };
 
-    if target == DispatchTarget::Live {
-        if let Ok(db) = state.db.lock() {
+    if let Ok(db) = state.db.lock() {
+        if target == DispatchTarget::Live {
             persist_live_ref(&db, snapshot.live.as_ref());
+        }
+        if snapshot.display_language != "en" {
+            if let Ok(mut pres) = state.presentation.lock() {
+                hydrate_cached_translations(&db, &mut pres);
+                snapshot = pres.clone();
+            }
         }
     }
 
@@ -436,7 +461,7 @@ pub fn undo_live(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<PresentationState, String> {
-    let snapshot = {
+    let mut snapshot = {
         let mut pres = state
             .presentation
             .lock()
@@ -447,10 +472,89 @@ pub fn undo_live(
 
     if let Ok(db) = state.db.lock() {
         persist_live_ref(&db, snapshot.live.as_ref());
+        if snapshot.display_language != "en" {
+            if let Ok(mut pres) = state.presentation.lock() {
+                hydrate_cached_translations(&db, &mut pres);
+                snapshot = pres.clone();
+            }
+        }
     }
 
     broadcast_state(&app, &snapshot);
     Ok(snapshot)
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranslationEntryInput {
+    pub verse_id: i64,
+    pub text: String,
+}
+
+#[tauri::command]
+pub fn set_display_language(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    lang: String,
+) -> Result<PresentationState, String> {
+    let normalized = normalize_display_language(&lang).to_string();
+
+    if let Ok(db) = state.db.lock() {
+        let _ = db.set_setting(SETTING_DISPLAY_LANGUAGE, &normalized);
+        let mut pres = state
+            .presentation
+            .lock()
+            .map_err(|_| "Presentation state lock poisoned".to_string())?;
+        pres.display_language = normalized;
+        hydrate_cached_translations(&db, &mut pres);
+        pres.revision += 1;
+        let snapshot = pres.clone();
+        drop(pres);
+        drop(db);
+        broadcast_state(&app, &snapshot);
+        return Ok(snapshot);
+    }
+
+    Err("Database lock poisoned".to_string())
+}
+
+#[tauri::command]
+pub fn save_verse_translations(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    lang: String,
+    entries: Vec<TranslationEntryInput>,
+) -> Result<PresentationState, String> {
+    let normalized = normalize_display_language(&lang);
+    let pairs: Vec<(i64, String)> = entries
+        .into_iter()
+        .map(|e| (e.verse_id, e.text))
+        .collect();
+
+    if let Ok(mut db) = state.db.lock() {
+        db.save_cached_translations(normalized, &pairs)
+            .map_err(|e| e.to_string())?;
+        let mut pres = state
+            .presentation
+            .lock()
+            .map_err(|_| "Presentation state lock poisoned".to_string())?;
+        if pres.display_language == normalized {
+            for (id, text) in pairs {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    pres.translated_texts.insert(id, trimmed.to_string());
+                }
+            }
+            pres.revision += 1;
+        }
+        let snapshot = pres.clone();
+        drop(pres);
+        drop(db);
+        broadcast_state(&app, &snapshot);
+        return Ok(snapshot);
+    }
+
+    Err("Database lock poisoned".to_string())
 }
 
 #[tauri::command]

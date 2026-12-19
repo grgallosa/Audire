@@ -9,9 +9,11 @@ import {
   listBooks,
   listMicrophones,
   listMonitors,
+  saveVerseTranslations,
   searchScripture,
   seedDatabase,
   selectMonitor,
+  setDisplayLanguage,
   setOutputMode,
   setOutputVisible,
   stagePreview,
@@ -26,8 +28,10 @@ import {
   undoLive,
   updateVoiceSettings,
 } from "../lib/ipc";
+import { translateVerseText } from "../lib/translate";
 import type {
   BookInfo,
+  DisplayLanguage,
   MicrophoneInfo,
   MonitorInfo,
   OutputState,
@@ -125,6 +129,7 @@ export function OperatorApp() {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [isSeeding, setIsSeeding] = useState(false);
+  const [isTranslating, setIsTranslating] = useState(false);
 
   const commandInputRef = useRef<HTMLInputElement | null>(null);
   const voicePopoverRef = useRef<HTMLDivElement | null>(null);
@@ -547,6 +552,85 @@ export function OperatorApp() {
       setIsSeeding(false);
     }
   }, []);
+
+  const handleSelectDisplayLanguage = useCallback(
+    async (lang: DisplayLanguage) => {
+      try {
+        const next = await setDisplayLanguage(lang);
+        applyState(next);
+        setStatusMessage(null);
+      } catch (err) {
+        setStatusMessage(`Translate error: ${String(err)}`);
+      }
+    },
+    [applyState],
+  );
+
+  // Translate any uncached active Preview / Live verses on the fly and cache in SQLite.
+  useEffect(() => {
+    const lang = presentation?.displayLanguage ?? "en";
+    if (lang === "en") {
+      setIsTranslating(false);
+      return;
+    }
+
+    const activeVerses: VerseRecord[] = [];
+    const seen = new Set<number>();
+    for (const slide of [presentation?.preview, presentation?.live]) {
+      if (!slide) continue;
+      for (const v of slide.verses) {
+        if (!seen.has(v.id)) {
+          seen.add(v.id);
+          activeVerses.push(v);
+        }
+      }
+    }
+
+    const cached = presentation?.translatedTexts ?? {};
+    const missing = activeVerses.filter((v) => !cached[String(v.id)]);
+    if (missing.length === 0) {
+      setIsTranslating(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsTranslating(true);
+
+    void Promise.all(
+      missing.map(async (v) => ({
+        verseId: v.id,
+        text: await translateVerseText(v.id, v.text, lang),
+      })),
+    )
+      .then(async (entries) => {
+        if (cancelled) return;
+        const next = await saveVerseTranslations(lang, entries);
+        if (!cancelled) {
+          applyState(next);
+          setStatusMessage(null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setStatusMessage("Offline — showing English (KJV)");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsTranslating(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    presentation?.displayLanguage,
+    presentation?.preview,
+    presentation?.live,
+    presentation?.translatedTexts,
+    applyState,
+  ]);
 
   const handleToggleVoice = useCallback(async () => {
     try {
@@ -1473,14 +1557,38 @@ export function OperatorApp() {
               )}
             </div>
 
-            <div className="quick-jump-meta tabular-nums">
-              <span>
-                {searchResult.mode === "reference" && searchResult.parsedRef
-                  ? `${presentation?.translation ?? "KJV"} · ${searchResult.parsedRef.bookName} ${searchResult.parsedRef.chapter}`
-                  : searchResult.verses.length > 0
-                    ? `${searchResult.verses.length} ${searchResult.verses.length === 1 ? "match" : "matches"}`
-                    : `${presentation?.translation ?? "KJV"}`}
-              </span>
+            <div
+              className="translate-toggle"
+              role="group"
+              aria-label="Translate display language"
+              title="Translate displayed verses (lookup stays English KJV)"
+            >
+              {(
+                [
+                  ["en", "EN", "English (KJV)"],
+                  ["tl", "TL", "Translate to Tagalog"],
+                  ["hil", "HL", "Translate to Hiligaynon"],
+                ] as const
+              ).map(([lang, label, tooltip]) => {
+                const activeLang = presentation?.displayLanguage ?? "en";
+                return (
+                  <button
+                    key={lang}
+                    type="button"
+                    className={`translate-toggle__btn ${activeLang === lang ? "translate-toggle__btn--active" : ""}`}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => void handleSelectDisplayLanguage(lang)}
+                    title={tooltip}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+              {isTranslating && (
+                <span className="translate-toggle__status" aria-live="polite">
+                  …
+                </span>
+              )}
             </div>
           </div>
 
@@ -1733,6 +1841,8 @@ export function OperatorApp() {
                 <SlideCanvas
                   slide={presentation?.preview ?? null}
                   mode={presentation?.preview ? "live" : "holdLogo"}
+                  displayLanguage={presentation?.displayLanguage ?? "en"}
+                  translatedTexts={presentation?.translatedTexts}
                   isPreview
                 />
               </div>
@@ -1791,6 +1901,8 @@ export function OperatorApp() {
                 <SlideCanvas
                   slide={presentation?.live ?? null}
                   mode={currentMode}
+                  displayLanguage={presentation?.displayLanguage ?? "en"}
+                  translatedTexts={presentation?.translatedTexts}
                   isPreview
                 />
               </div>
