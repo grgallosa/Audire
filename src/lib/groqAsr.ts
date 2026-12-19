@@ -10,6 +10,18 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
   return new Blob([bytes], { type: mimeType });
 }
 
+export class GroqAsrError extends Error {
+  status?: number;
+  shouldFallback: boolean;
+
+  constructor(message: string, shouldFallback: boolean, status?: number) {
+    super(message);
+    this.name = "GroqAsrError";
+    this.shouldFallback = shouldFallback;
+    this.status = status;
+  }
+}
+
 /**
  * Transcribe a 16 kHz mono WAV speech segment via Groq Cloud `whisper-large-v3-turbo`
  * with a Bible-domain prompt for high accuracy on book names and numbers.
@@ -20,7 +32,7 @@ export async function transcribeWithGroqWhisper(
 ): Promise<string> {
   const trimmedKey = apiKey.trim();
   if (!trimmedKey) {
-    throw new Error("Groq API key is missing");
+    throw new GroqAsrError("Groq API key is missing", false);
   }
 
   const form = new FormData();
@@ -31,26 +43,53 @@ export async function transcribeWithGroqWhisper(
   form.append("response_format", "json");
   form.append("prompt", BIBLE_PROMPT);
 
-  const response = await fetch(
-    "https://api.groq.com/openai/v1/audio/transcriptions",
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${trimmedKey}`,
+  let response: Response;
+  try {
+    response = await fetch(
+      "https://api.groq.com/openai/v1/audio/transcriptions",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${trimmedKey}`,
+        },
+        body: form,
       },
-      body: form,
-    },
-  );
+    );
+  } catch {
+    throw new GroqAsrError(
+      "Groq Cloud unreachable (offline) — auto-switching to Local Whisper",
+      true,
+    );
+  }
 
   if (!response.ok) {
     const errText = await response.text().catch(() => "");
     if (response.status === 401) {
-      throw new Error("Groq API key invalid (401) — check your key in Voice Settings");
+      throw new GroqAsrError(
+        "Groq API key invalid (401) — check your key in Voice Settings",
+        false,
+        401,
+      );
     }
     if (response.status === 429) {
-      throw new Error("Groq rate limit reached (429) — switch to Local Whisper or wait");
+      throw new GroqAsrError(
+        "Groq rate limit reached (429) — auto-switching to Local Whisper",
+        true,
+        429,
+      );
     }
-    throw new Error(`Groq ASR HTTP ${response.status}: ${errText.slice(0, 120)}`);
+    if (response.status >= 500) {
+      throw new GroqAsrError(
+        `Groq service error (${response.status}) — auto-switching to Local Whisper`,
+        true,
+        response.status,
+      );
+    }
+    throw new GroqAsrError(
+      `Groq ASR HTTP ${response.status}: ${errText.slice(0, 120)}`,
+      false,
+      response.status,
+    );
   }
 
   const payload = (await response.json()) as { text?: string };

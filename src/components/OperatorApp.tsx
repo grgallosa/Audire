@@ -30,7 +30,7 @@ import {
   undoLive,
   updateVoiceSettings,
 } from "../lib/ipc";
-import { transcribeWithGroqWhisper } from "../lib/groqAsr";
+import { GroqAsrError, transcribeWithGroqWhisper } from "../lib/groqAsr";
 import { translateVerseText } from "../lib/translate";
 import type {
   BookInfo,
@@ -142,6 +142,7 @@ export function OperatorApp() {
   const lastRevisionRef = useRef<number>(0);
   const searchSeqRef = useRef<number>(0);
   const lastIngestTsRef = useRef<number>(0);
+  const groqFallbackInProgressRef = useRef<boolean>(false);
   const speechRecRef = useRef<SpeechRecognitionLike | null>(null);
 
   const applyState = useCallback((next: PresentationState) => {
@@ -252,10 +253,10 @@ export function OperatorApp() {
       .catch(() => {});
 
     subscribeVoiceAudioSegments((seg) => {
-      if (!active) return;
+      if (!active || groqFallbackInProgressRef.current) return;
       void getGroqApiKey()
         .then(async (key) => {
-          if (!active) return;
+          if (!active || groqFallbackInProgressRef.current) return;
           if (!key) {
             setVoiceBridgeError(
               "Groq API key not set — open Voice Settings to add your key.",
@@ -267,8 +268,54 @@ export function OperatorApp() {
           if (!active || !text) return;
           await ingestVoiceTranscript(text, true);
         })
-        .catch((err) => {
-          if (active) {
+        .catch(async (err) => {
+          if (!active) return;
+          const shouldFallback =
+            err instanceof GroqAsrError ? err.shouldFallback : false;
+
+          if (shouldFallback && !groqFallbackInProgressRef.current) {
+            groqFallbackInProgressRef.current = true;
+            try {
+              const current = await getVoiceStatus();
+              const updated = await updateVoiceSettings({
+                microphoneId: current.selectedMicrophoneId,
+                modelPath: current.modelPath,
+                contextTtlSecs: current.contextTtlSecs,
+                autoLiveEnabled: current.autoLiveEnabled,
+                autoLiveDebounceMs: current.autoLiveDebounceMs,
+                autoLiveCooldownMs: current.autoLiveCooldownMs,
+                versesPerSlide: current.versesPerSlide,
+                denoiseEnabled: current.denoiseEnabled,
+                enhanceModelPath: current.enhanceModelPath,
+                hotwordsScore: current.hotwordsScore,
+                asrMode: "local",
+                groqApiKey: null,
+              });
+              if (current.listening) {
+                await stopVoiceListening();
+                const restarted = await startVoiceListening();
+                if (active) setVoiceStatus(restarted);
+              } else if (active) {
+                setVoiceStatus(updated);
+              }
+              if (active) {
+                setVoiceBridgeError(null);
+                setStatusMessage(
+                  err.status === 429
+                    ? "Groq rate limit (429) — auto-switched to Local Whisper"
+                    : "Groq unreachable — auto-switched to Local Whisper",
+                );
+              }
+            } catch (fallbackErr) {
+              if (active) {
+                setVoiceBridgeError(
+                  `Fallback to Local Whisper failed: ${String(fallbackErr)}`,
+                );
+              }
+            } finally {
+              groqFallbackInProgressRef.current = false;
+            }
+          } else {
             setVoiceBridgeError(
               err instanceof Error ? err.message : String(err),
             );
